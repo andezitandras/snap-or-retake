@@ -2,10 +2,14 @@
 
     python -m src.predict models/reference/smallcnn_768_foldall_seed42.pt
     python -m src.predict a.pt b.pt c.pt --out submissions/ensemble.csv
+    python -m src.predict a.pt@2 b.pt --out submissions/ensemble.csv
 
-With several checkpoints the predictions are averaged. Every photograph is
-predicted on its own; nothing about one test image influences another (rule
-"one image in, one prediction out").
+With several checkpoints the predictions are averaged. Each checkpoint is
+predicted with the test-time augmentation of its own config (`predict.tta`
+views, default 1), or with the number after an @ (`a.pt@2`): the views its
+validation predictions were scored with (scripts/rescore.py). Every
+photograph is predicted on its own; nothing about one test image influences
+another (rule "one image in, one prediction out").
 """
 from __future__ import annotations
 
@@ -29,7 +33,8 @@ def main() -> None:
     a = ap.parse_args()
 
     preds, sub = [], None
-    for ck in a.checkpoints:
+    for arg in a.checkpoints:
+        ck, _, views = arg.partition("@")
         model, cfg = load_checkpoint(ck)
         sub = test_table(cfg)
         paths = [cache_path(cfg, "test", i) for i in sub["image_id"]]
@@ -40,8 +45,9 @@ def main() -> None:
         dl = DataLoader(Photos(paths, size=cfg["data"]["image_size"]),
                         batch_size=a.batch_size, num_workers=a.workers)
         # Test-time augmentation as the checkpoint's own config says (`predict.tta`
-        # views, default 1): the same as its *_val.csv files were scored with.
-        tta = cfg.get("predict", {}).get("tta", 1)
+        # views, default 1), unless the argument names another: the same as its
+        # validation predictions were scored with.
+        tta = int(views) if views else cfg.get("predict", {}).get("tta", 1)
         preds.append(predict(model, dl, cfg["train"]["amp"], tta=tta))
         print(f"{ck}: {tta} view{'s' if tta > 1 else ''}, mean {preds[-1].mean():.4f}, sd {preds[-1].std():.4f}")
 

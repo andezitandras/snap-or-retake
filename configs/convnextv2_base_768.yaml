@@ -1,0 +1,52 @@
+# Step 10, Kaggle (2x T4): the larger ConvNeXt V2-Base (89 M weights, 3.4x Tiny's arithmetic),
+# with step 9's kind of pretrained weights (timm, convnextv2_base.fcmae_ft_in22k_in1k_384: masked-image
+# pretraining, ImageNet-22k, ImageNet-1k at 384 px; 87.6 % top-1).
+#   - 768 px, as in step 4: at 1024 px a network this size would take about 4 h on two T4s, and
+#     1024 px did not beat 768 px on its own (step 5 against step 4).
+#   - a gentler learning rate for the body (5e-5, half of Tiny's), as is usual for a deeper
+#     network; the head stays at 1e-3.
+#   - regularisation and test-time augmentation as in steps 5-6 (stochastic depth 0.3,
+#     upside-down pages, 4 views).
+
+seed: 42
+
+data:
+  raw: data/raw                  # train.csv, train/, test/, sample_submission.csv
+  work: data/work/reference      # resized copies, written by prepare.py
+  cache_size: 1024               # long side of the resized copies
+  image_size: 768                # the network sees a grey square of this size, page letterboxed
+
+split:
+  column: group_strict           # never split at random: see the README
+  n_folds: 4                     # the 6 strict units of the training set in 4 folds
+
+model:
+  source: timm                   # timm's model `arch` with the pretrained tag `weights`
+  arch: convnextv2_base
+  weights: fcmae_ft_in22k_in1k_384
+  pretrained: true               # downloaded once from the Hugging Face hub (HF_HOME)
+  dropout: 0.0
+  drop_path: 0.3                 # stochastic depth, as in step 5
+
+train:
+  epochs: 12
+  batch_size: 2                  # 4.1 GiB measured with 1 (float16): about 7 GiB with 2, ample on a 16 GB T4
+  accum_steps: 8                 # eight batches per optimiser step: effectively 16, as in every step since 2
+  lr: 5.0e-5                     # half of Tiny's: a deeper pretrained body moves more gently
+  head_lr_mult: 20               # the new head still learns at 1e-3
+  weight_decay: 0.05             # AdamW, on weights only; biases and norms get none
+  warmup: 0.1                    # fraction of the steps with a linearly rising learning rate
+  max_shift: 16                  # augmentation: mirror and shift only, never blur or brightness
+  rot180: true                   # and upside down: lossless, like the mirror
+  amp: true                      # bfloat16 where the GPU has it, float16 + GradScaler on a T4
+  num_workers: 4
+
+predict:
+  tta: 4                         # views averaged: as is, mirrored, upside down, both
+
+wandb:
+  project: snap-or-retake        # where train.py logs; WANDB_MODE in .env turns it offline or off
+
+sanity:                          # scripts/sanity.py: a smaller batch for the larger network
+  n: 2
+  lr: 1.0e-4

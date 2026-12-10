@@ -34,6 +34,12 @@ import numpy as np
 import torch
 from torchvision.ops import StochasticDepth
 
+try:   # timm's own stochastic depth, in the configs that name a timm model
+    from timm.layers import DropPath
+    REGULARISERS = (torch.nn.Dropout, StochasticDepth, DropPath)
+except ImportError:
+    REGULARISERS = (torch.nn.Dropout, StochasticDepth)
+
 from src.config import amp_dtype, autocast, device, load_config, seed_everything
 from src.data import TARGET, Photos, cache_path, train_table
 from src.loss import loss_fn, to_prediction
@@ -69,7 +75,7 @@ def train_steps(model, x, y, steps: int, lr: float, amp: bool, dev) -> list[floa
     """
     model.train()
     for m in model.modules():
-        if isinstance(m, (torch.nn.Dropout, StochasticDepth)):
+        if isinstance(m, REGULARISERS):
             m.eval()
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.0)
     scaler = torch.amp.GradScaler(dev.type, enabled=amp_dtype(dev, amp) == torch.float16)   # as in train.py

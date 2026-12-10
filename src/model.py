@@ -1,4 +1,4 @@
-"""The networks: lab 4's SmallCNN and pretrained ResNet18 and ConvNeXt-Tiny, how the config builds them, and how a checkpoint gives one back.
+"""The networks: lab 4's SmallCNN, pretrained ResNet18 and ConvNeXt-Tiny, timm's ConvNeXts, how the config builds them, and how a checkpoint gives one back.
 
 The network returns a logit. Turning that into a usability prediction is the
 job of src/loss.py, so that the loss and the prediction can never disagree.
@@ -134,8 +134,33 @@ class ConvNeXtRegressor(PooledRegressor):
         self._init_head(prior)
 
 
+class TimmRegressor(PooledRegressor):
+    """A ConvNeXt (V1 or V2) from timm with its pretrained weights, reading one grey channel.
+
+    timm holds weights torchvision does not have, such as ConvNeXt V2's:
+    self-supervised masked-image pretraining (FCMAE), then ImageNet-22k, then
+    ImageNet-1k at 384 px. `name` is timm's model name and `weights` its
+    pretrained tag, e.g. convnextv2_base and fcmae_ft_in22k_in1k_384. With
+    in_chans=1 timm sums the stem's colour filters into one grey filter, as
+    ConvNeXtRegressor does. The final LayerNorm (timm keeps it in the head) is
+    applied at every position before the pooling, also as in ConvNeXtRegressor.
+    """
+
+    def __init__(self, name: str, weights: str, pretrained: bool = True, dropout: float = 0.0,
+                 prior: float = 0.5, drop_path: float = 0.1):
+        super().__init__()
+        import timm   # only the configs that name a timm model need it
+
+        net = timm.create_model(f"{name}.{weights}", pretrained=pretrained, in_chans=1,
+                                num_classes=0, drop_path_rate=drop_path)
+        self.features = nn.Sequential(net.stem, net.stages, net.norm_pre, net.head.norm)
+        self._add_head(net.num_features, dropout)
+        self._init_head(prior)
+
+
 def build_model(cfg: dict, prior: float = 0.5, pretrained: bool | None = None) -> PooledRegressor:
-    """The network the config names (`model.arch`, default smallcnn).
+    """The network the config names (`model.arch`, default smallcnn; with `model.source: timm`, timm's
+    model of that name with the pretrained tag `model.weights`).
 
     `pretrained` overrides `model.pretrained`; load_checkpoint passes False,
     since the checkpoint's own weights replace the downloaded ones anyway.
@@ -146,6 +171,8 @@ def build_model(cfg: dict, prior: float = 0.5, pretrained: bool | None = None) -
         return SmallCNN(m["widths"], m["stem_stride"], m["stem_kernel"], m["dropout"], prior)
     if pretrained is None:
         pretrained = m.get("pretrained", False)
+    if m.get("source") == "timm":
+        return TimmRegressor(arch, m["weights"], pretrained, m["dropout"], prior, m.get("drop_path", 0.1))
     if arch == "resnet18":
         return ResNetRegressor(pretrained, m["dropout"], prior)
     if arch == "convnext_tiny":
