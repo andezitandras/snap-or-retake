@@ -1,0 +1,35 @@
+# Step 2: the reference with an ImageNet-pretrained ResNet18 instead of lab 4's SmallCNN.
+# The reference underfits (train RMSE about val RMSE, predictions pulled to the mean);
+# pretrained edge and texture filters should read blur and stroke sharpness far better.
+# The rest is the reference; lr and batch size are set for fine-tuning on a 4 GB GPU.
+
+seed: 42
+
+data:
+  raw: data/raw                  # train.csv, train/, test/, sample_submission.csv
+  work: data/work/reference      # resized copies, written by prepare.py
+  cache_size: 1024               # long side of the resized copies
+  image_size: 768                # the network sees a grey square of this size, page letterboxed
+
+split:
+  column: group_strict           # never split at random: see the README
+  n_folds: 4                     # the 6 strict units of the training set in 4 folds
+
+model:
+  arch: resnet18                 # torchvision ResNet18, conv1 summed to one grey channel
+  pretrained: true               # ImageNet weights, downloaded once into .cache/torch
+  dropout: 0.0
+
+train:
+  epochs: 12
+  batch_size: 16                 # 32 does not fit a 4 GB GPU at 768 px
+  lr: 3.0e-4                     # the pretrained body: fine-tuning, not training from scratch
+  head_lr_mult: 10               # the new head learns at 3e-3
+  weight_decay: 0.05             # AdamW, on weights only; biases and norms get none
+  warmup: 0.1                    # fraction of the steps with a linearly rising learning rate
+  max_shift: 16                  # augmentation: mirror and shift only, never blur or brightness
+  amp: true                      # bfloat16 on a GPU that supports it, ignored elsewhere
+  num_workers: 4
+
+wandb:
+  project: snap-or-retake        # where train.py logs; WANDB_MODE in .env turns it offline or off

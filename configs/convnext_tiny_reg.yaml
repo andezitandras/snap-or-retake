@@ -1,0 +1,43 @@
+# Step 5: step 4 (ConvNeXt-Tiny) regularised harder.
+# Step 4 fits its training photographs far closer than it generalises (train RMSE 0.048 against
+# about 0.12 on the folds): blocks are skipped more often (stochastic depth 0.1 -> 0.3), and
+# each page may also be turned upside down, a lossless view like the mirror, so the network
+# sees four versions of every page and the blur stays exactly as photographed.
+
+seed: 42
+
+data:
+  raw: data/raw                  # train.csv, train/, test/, sample_submission.csv
+  work: data/work/reference      # resized copies, written by prepare.py
+  cache_size: 1024               # long side of the resized copies
+  image_size: 768                # the network sees a grey square of this size, page letterboxed
+
+split:
+  column: group_strict           # never split at random: see the README
+  n_folds: 4                     # the 6 strict units of the training set in 4 folds
+
+model:
+  arch: convnext_tiny            # torchvision ConvNeXt-Tiny, stem summed to one grey channel
+  pretrained: true               # ImageNet weights, downloaded once into .cache/torch
+  dropout: 0.0
+  drop_path: 0.3                 # stochastic depth, up from torchvision's 0.1
+
+train:
+  epochs: 12
+  batch_size: 4                  # what fits a 4 GB GPU at 768 px (3.2 GiB)
+  accum_steps: 4                 # four batches per optimiser step: effectively 16, as in step 2
+  lr: 1.0e-4                     # ConvNeXt is fine-tuned gentler than ResNet
+  head_lr_mult: 10               # the new head learns at 1e-3
+  weight_decay: 0.05             # AdamW, on weights only; biases and norms get none
+  warmup: 0.1                    # fraction of the steps with a linearly rising learning rate
+  max_shift: 16                  # augmentation: mirror and shift only, never blur or brightness
+  rot180: true                   # and upside down: lossless, like the mirror
+  amp: true                      # bfloat16 on a GPU that supports it, ignored elsewhere
+  num_workers: 4
+
+wandb:
+  project: snap-or-retake        # where train.py logs; WANDB_MODE in .env turns it offline or off
+
+sanity:                          # scripts/sanity.py: what fits 4 GB, and ConvNeXt's gentler learning rate
+  n: 4
+  lr: 1.0e-4

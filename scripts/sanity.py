@@ -33,7 +33,7 @@ import time
 import numpy as np
 import torch
 
-from src.config import autocast, device, load_config, seed_everything
+from src.config import amp_dtype, autocast, device, load_config, seed_everything
 from src.data import TARGET, Photos, cache_path, train_table
 from src.loss import loss_fn, to_prediction
 from src.model import build_model
@@ -63,14 +63,16 @@ def train_steps(model, x, y, steps: int, lr: float, amp: bool, dev) -> list[floa
     """Train on this one batch only: AdamW, no weight decay, no schedule; the loss before every step."""
     model.train()
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.0)
+    scaler = torch.amp.GradScaler(dev.type, enabled=amp_dtype(dev, amp) == torch.float16)   # as in train.py
     losses = []
     for _ in range(steps):
         with autocast(dev, amp):
             logit = model(x)
         loss = loss_fn(logit, y)
         opt.zero_grad(set_to_none=True)
-        loss.backward()
-        opt.step()
+        scaler.scale(loss).backward()
+        scaler.step(opt)
+        scaler.update()
         losses.append(loss.item())
     return losses
 
@@ -78,12 +80,19 @@ def train_steps(model, x, y, steps: int, lr: float, amp: bool, dev) -> list[floa
 def main() -> None:
     ap = argparse.ArgumentParser(description="Checks before training")
     ap.add_argument("--config", default=None)
-    ap.add_argument("--n", type=int, default=16, help="photographs in the batch")
+    ap.add_argument("--n", type=int, default=None,
+                    help="photographs in the batch (default: the config's sanity.n, else 16)")
     ap.add_argument("--steps", type=int, default=100, help="steps of the overfitting check")
-    ap.add_argument("--lr", type=float, default=1e-3)
+    ap.add_argument("--lr", type=float, default=None,
+                    help="learning rate of the checks (default: the config's sanity.lr, else 1e-3)")
     a = ap.parse_args()
 
     cfg = load_config(a.config) if a.config else load_config()
+    # A large network may need fewer photographs (GPU memory) and a gentler
+    # learning rate than the reference; its config says so in `sanity:`.
+    s = cfg.get("sanity", {})
+    a.n = a.n if a.n is not None else s.get("n", 16)
+    a.lr = a.lr if a.lr is not None else s.get("lr", 1e-3)
     amp = cfg["train"]["amp"]
     dev = device()
     seed_everything(cfg["seed"])

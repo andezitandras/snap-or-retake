@@ -1,0 +1,42 @@
+# Step 3: step 2 (pretrained ResNet18) on 1024 px pages instead of 768 px.
+# The label is how well OCR reads the page; most pages are set in 7-9.5 pt, and the
+# 2048 px photographs shrunk 2.7x to 768 px leave those letters a few pixels tall.
+# 1024 px is the size of the resize cache, so the page reaches the network unresized.
+# A batch of 16 does not fit 4 GB at 1024 px: batches of 8, two summed per step,
+# keep step 2's effective batch, steps per epoch and schedule.
+
+seed: 42
+
+data:
+  raw: data/raw                  # train.csv, train/, test/, sample_submission.csv
+  work: data/work/reference      # resized copies, written by prepare.py
+  cache_size: 1024               # long side of the resized copies
+  image_size: 1024               # the network sees a grey square of this size, page letterboxed
+
+split:
+  column: group_strict           # never split at random: see the README
+  n_folds: 4                     # the 6 strict units of the training set in 4 folds
+
+model:
+  arch: resnet18                 # torchvision ResNet18, conv1 summed to one grey channel
+  pretrained: true               # ImageNet weights, downloaded once into .cache/torch
+  dropout: 0.0
+
+train:
+  epochs: 12
+  batch_size: 8                  # what fits a 4 GB GPU at 1024 px (2.1 GiB)
+  accum_steps: 2                 # two batches per optimiser step: effectively 16, as in step 2
+  lr: 3.0e-4                     # the pretrained body: fine-tuning, not training from scratch
+  head_lr_mult: 10               # the new head learns at 3e-3
+  weight_decay: 0.05             # AdamW, on weights only; biases and norms get none
+  warmup: 0.1                    # fraction of the steps with a linearly rising learning rate
+  max_shift: 16                  # augmentation: mirror and shift only, never blur or brightness
+  amp: true                      # bfloat16 on a GPU that supports it, ignored elsewhere
+  num_workers: 4
+
+wandb:
+  project: snap-or-retake        # where train.py logs; WANDB_MODE in .env turns it offline or off
+
+sanity:                          # scripts/sanity.py: what fits 4 GB at 1024 px; 1e-3 is too much for 8 photographs
+  n: 8
+  lr: 3.0e-4

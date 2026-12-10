@@ -86,16 +86,18 @@ class Photos(Dataset):
     """Photographs from the resize cache, letterboxed, as float tensors (1, size, size) in [0, 1].
 
     With `augment`, each photograph is mirrored left-right with probability
-    1/2 and shifted by up to `max_shift` px (lab 4's "safe" augmentation).
+    1/2 and shifted by up to `max_shift` px (lab 4's "safe" augmentation);
+    with `rot180` as well, it is also turned upside down with probability 1/2.
+    Both move pixels without resampling them, so the blur survives exactly.
     Nothing else: brightness, contrast and blur are what the label measures,
     so changing them would make a training example with the wrong label.
     """
 
     def __init__(self, paths, targets=None, size: int = 768, augment: bool = False,
-                 max_shift: int = 16):
+                 max_shift: int = 16, rot180: bool = False):
         self.paths = list(paths)
         self.targets = None if targets is None else np.asarray(targets, np.float32)
-        self.size, self.augment, self.max_shift = size, augment, max_shift
+        self.size, self.augment, self.max_shift, self.rot180 = size, augment, max_shift, rot180
 
     def __len__(self) -> int:
         return len(self.paths)
@@ -105,6 +107,8 @@ class Photos(Dataset):
         if self.augment:
             if np.random.rand() < 0.5:
                 x = x[:, ::-1]
+            if self.rot180 and np.random.rand() < 0.5:
+                x = x[::-1, ::-1]
             s = self.max_shift
             if s:
                 pad = np.pad(x, s, constant_values=GREY)

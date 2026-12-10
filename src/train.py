@@ -40,7 +40,7 @@ import torch
 from torch.utils.data import DataLoader
 
 from src import tracking
-from src.config import autocast, device, load_config, seed_everything
+from src.config import amp_dtype, autocast, device, load_config, seed_everything
 from src.data import TARGET, Photos, assign_folds, cache_path, train_table, worker_init
 from src.evaluate import predict, rmse
 from src.loss import loss_fn
@@ -77,7 +77,7 @@ def main() -> None:
     d, t = cfg["data"], cfg["train"]
     # The run's name ends up in every file it writes; keep it unique if you
     # change something that is not in it (or pass another --out).
-    name = f"smallcnn_{d['image_size']}_fold{a.fold}_seed{cfg['seed']}"
+    name = f"{cfg['model'].get('arch', 'smallcnn')}_{d['image_size']}_fold{a.fold}_seed{cfg['seed']}"
     # Weights & Biases, before the seed is set: whatever the logging does, it
     # cannot change a random number the training draws. The --out folder is
     # the group, so the four fold runs of one experiment sit together.
@@ -106,7 +106,8 @@ def main() -> None:
     # augmentation in each worker process.
     def loader(rows, augment):
         ds = Photos([cache_path(cfg, "train", i) for i in rows["image_id"]], rows[TARGET],
-                    size=d["image_size"], augment=augment, max_shift=t["max_shift"])
+                    size=d["image_size"], augment=augment, max_shift=t["max_shift"],
+                    rot180=t.get("rot180", False))
         g = torch.Generator().manual_seed(cfg["seed"])
         return DataLoader(ds, batch_size=t["batch_size"], shuffle=augment, drop_last=augment,
                           num_workers=t["num_workers"], pin_memory=True, generator=g,
@@ -128,17 +129,33 @@ def main() -> None:
     model.in_std.fill_(std)
     model.to(dev)
 
-    # --- 5. Optimiser and schedule. AdamW with decoupled weight decay; the
-    # scheduler is stepped after every batch, so `total` counts batches.
-    opt = torch.optim.AdamW(param_groups(model, t["weight_decay"]), lr=t["lr"])
-    total = t["epochs"] * len(train_dl)
+    # --- 5. Optimiser and schedule. AdamW with decoupled weight decay, the
+    # head at `head_lr_mult` times the body's learning rate (1 by default).
+    # With `accum_steps` > 1 the gradients of that many batches are summed
+    # before each step: a batch that fits the GPU, the step of a larger one
+    # (BatchNorm still sees one batch at a time). The scheduler is stepped
+    # after every optimiser step, so `total` counts steps; a last batch that
+    # would leave a step incomplete is skipped.
+    opt = torch.optim.AdamW(param_groups(model, t["weight_decay"], t["lr"], t.get("head_lr_mult", 1.0)),
+                            lr=t["lr"])
+    accum = t.get("accum_steps", 1)
+    steps_per_epoch = len(train_dl) // accum
+    total = t["epochs"] * steps_per_epoch
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: lr_at(s, total, t["warmup"]))
+    # float16 (a GPU without bfloat16, such as Kaggle's T4) needs its loss
+    # scaled up before backward, or small gradients round to zero; the scaler
+    # divides them back before clipping and skips a step whose gradients
+    # overflowed. Disabled (bfloat16, CPU) every call below passes through.
+    scaler = torch.amp.GradScaler(dev.type, enabled=amp_dtype(dev, t["amp"]) == torch.float16)
 
     log = []
     for epoch in range(1, t["epochs"] + 1):
         model.train()                               # BatchNorm uses batch statistics
         start, losses = time.time(), []
-        for x, y in train_dl:
+        opt.zero_grad(set_to_none=True)
+        for i, (x, y) in enumerate(train_dl):
+            if i >= steps_per_epoch * accum:
+                break
             x, y = x.to(dev, non_blocking=True), y.to(dev, non_blocking=True)
             # The forward pass in bfloat16 where the GPU supports it (faster,
             # half the memory); the loss in full precision.
@@ -147,14 +164,18 @@ def main() -> None:
             # MSE on the sigmoid of the logit (src/loss.py): the prediction
             # stays in [0, 1] like the label, the loss is the square of the metric.
             loss = loss_fn(logit, y)
-            opt.zero_grad(set_to_none=True)
-            loss.backward()
+            scaler.scale(loss / accum).backward()
+            losses.append(loss.item())
+            if (i + 1) % accum:
+                continue
             # Clipping the gradient norm at 1 stops a single bad batch from
             # making a huge step; in a normal step it does nothing.
+            scaler.unscale_(opt)
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-            opt.step()
+            scaler.step(opt)
+            scaler.update()
             sched.step()
-            losses.append(loss.item())
+            opt.zero_grad(set_to_none=True)
         # train_rmse is measured on augmented photographs while the weights were
         # still changing, so it is only a rough guide; val_rmse (fold runs) is
         # computed after the epoch on every photograph of the held-out fold.
