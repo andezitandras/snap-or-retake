@@ -32,6 +32,7 @@ import time
 
 import numpy as np
 import torch
+from torchvision.ops import StochasticDepth
 
 from src.config import amp_dtype, autocast, device, load_config, seed_everything
 from src.data import TARGET, Photos, cache_path, train_table
@@ -60,8 +61,16 @@ def fresh(cfg: dict, prior: float, x: torch.Tensor, dev: torch.device) -> torch.
 
 
 def train_steps(model, x, y, steps: int, lr: float, amp: bool, dev) -> list[float]:
-    """Train on this one batch only: AdamW, no weight decay, no schedule; the loss before every step."""
+    """Train on this one batch only: AdamW, no weight decay, no schedule; the loss before every step.
+
+    Dropout and stochastic depth are switched off: they exist to stop a
+    network from memorising, which is exactly what this check asks of it.
+    Everything else (BatchNorm included) trains as in train.py.
+    """
     model.train()
+    for m in model.modules():
+        if isinstance(m, (torch.nn.Dropout, StochasticDepth)):
+            m.eval()
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.0)
     scaler = torch.amp.GradScaler(dev.type, enabled=amp_dtype(dev, amp) == torch.float16)   # as in train.py
     losses = []

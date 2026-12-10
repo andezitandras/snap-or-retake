@@ -39,8 +39,11 @@ def main() -> None:
                              f"run python -m src.prepare first")
         dl = DataLoader(Photos(paths, size=cfg["data"]["image_size"]),
                         batch_size=a.batch_size, num_workers=a.workers)
-        preds.append(predict(model, dl, cfg["train"]["amp"]))
-        print(f"{ck}: mean {preds[-1].mean():.4f}, sd {preds[-1].std():.4f}")
+        # Test-time augmentation as the checkpoint's own config says (`predict.tta`
+        # views, default 1): the same as its *_val.csv files were scored with.
+        tta = cfg.get("predict", {}).get("tta", 1)
+        preds.append(predict(model, dl, cfg["train"]["amp"], tta=tta))
+        print(f"{ck}: {tta} view{'s' if tta > 1 else ''}, mean {preds[-1].mean():.4f}, sd {preds[-1].std():.4f}")
 
     sub[TARGET] = np.clip(np.mean(preds, axis=0), 0, 1).round(5)
     out = Path(a.out)

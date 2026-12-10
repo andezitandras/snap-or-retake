@@ -1,0 +1,57 @@
+# Steps 5 and 6, one Kaggle run (2x T4, 16 GB each): step 4 (ConvNeXt-Tiny) at 1024 px,
+# regularised harder, its predictions averaged over four flipped views.
+#
+# Step 5, 1024 px + regularisation (scored by the *_val_tta1.csv files):
+#   - 1024 px: three pages in four are set in 7-9.5 pt, and shrinking the 2048 px photographs
+#     2.7x to 768 px leaves those letters a few pixels tall. 1024 px is the resize cache
+#     itself, so the page reaches the network unresized. Step 3 failed at 1024 px most
+#     likely through BatchNorm in batches of 8; ConvNeXt normalises each photograph on
+#     its own (LayerNorm), so its batch of 4 does not matter.
+#   - regularisation: step 4 fits its training photographs far closer than it generalises
+#     (train RMSE 0.046 against 0.114). Blocks are skipped more often (stochastic depth
+#     0.1 -> 0.3), and each page may also be turned upside down, a lossless view like the
+#     mirror.
+# Step 6, test-time augmentation (scored by the *_val.csv files, used by predict.py):
+#   each photograph predicted as itself, mirrored, upside down and both; the four
+#   predictions averaged. Still one image in, one prediction out.
+
+seed: 42
+
+data:
+  raw: data/raw                  # train.csv, train/, test/, sample_submission.csv
+  work: data/work/reference      # resized copies, written by prepare.py
+  cache_size: 1024               # long side of the resized copies
+  image_size: 1024               # the network sees a grey square of this size, page letterboxed
+
+split:
+  column: group_strict           # never split at random: see the README
+  n_folds: 4                     # the 6 strict units of the training set in 4 folds
+
+model:
+  arch: convnext_tiny            # torchvision ConvNeXt-Tiny, stem summed to one grey channel
+  pretrained: true               # ImageNet weights, downloaded once into .cache/torch
+  dropout: 0.0
+  drop_path: 0.3                 # stochastic depth, up from torchvision's 0.1
+
+train:
+  epochs: 12
+  batch_size: 4                  # as in step 4; about 5.6 GiB at 1024 px, fits a 16 GB T4
+  accum_steps: 4                 # four batches per optimiser step: effectively 16
+  lr: 1.0e-4                     # ConvNeXt is fine-tuned gentler than ResNet
+  head_lr_mult: 10               # the new head learns at 1e-3
+  weight_decay: 0.05             # AdamW, on weights only; biases and norms get none
+  warmup: 0.1                    # fraction of the steps with a linearly rising learning rate
+  max_shift: 16                  # augmentation: mirror and shift only, never blur or brightness
+  rot180: true                   # and upside down: lossless, like the mirror
+  amp: true                      # bfloat16 where the GPU has it, float16 + GradScaler on a T4
+  num_workers: 4
+
+predict:
+  tta: 4                         # views averaged: as is, mirrored, upside down, both
+
+wandb:
+  project: snap-or-retake        # where train.py logs; WANDB_MODE in .env turns it offline or off
+
+sanity:                          # scripts/sanity.py: ConvNeXt's gentler learning rate; 4 fit a T4
+  n: 4
+  lr: 1.0e-4

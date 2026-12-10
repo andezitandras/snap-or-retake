@@ -202,18 +202,32 @@ def main() -> None:
     if val_dl is not None:
         # One row per validation photograph: label, prediction and the columns
         # you need for error analysis. Pool the four folds' files for the
-        # out-of-fold RMSE in EXPERIMENTS.md.
-        p = predict(model, val_dl, t["amp"])
-        res = va[["image_id", TARGET, "eval_ok", "family"]].assign(pred=p)
-        res.to_csv(out / f"{name}_val.csv", index=False)
-        # The reported score leaves out the 47 photographs with eval_ok = 0,
-        # uploaded heavily downscaled (fine for training, not for measuring;
-        # lab 3). The per-epoch val_rmse above counts them all, so the two
-        # differ slightly.
-        ok = res["eval_ok"] == 1
-        summary = {"val_rmse_eval_ok": rmse(res.loc[ok, TARGET], res.loc[ok, "pred"]), "n_eval_ok": int(ok.sum())}
-        print(f"{name}: validation RMSE {summary['val_rmse_eval_ok']:.4f} "
-              f"on {summary['n_eval_ok']} photographs (eval_ok)")
+        # out-of-fold RMSE in EXPERIMENTS.md. They are predicted as predict.py
+        # predicts the test photographs: with the config's test-time
+        # augmentation (`predict.tta` views, default 1). With more views the
+        # predictions with fewer are written too (*_val_tta1.csv, and with 4
+        # views *_val_tta2.csv), so one run measures the model without
+        # test-time augmentation and with each amount of it.
+        tta = cfg.get("predict", {}).get("tta", 1)
+        files = {f"{name}_val.csv": tta}
+        for fewer in (1, 2):
+            if fewer < tta:
+                files[f"{name}_val_tta{fewer}.csv"] = fewer
+        ok = (va["eval_ok"] == 1).to_numpy()
+        for fname, views in files.items():
+            p = predict(model, val_dl, t["amp"], tta=views)
+            res = va[["image_id", TARGET, "eval_ok", "family"]].assign(pred=p)
+            res.to_csv(out / fname, index=False)
+            # The reported score leaves out the 47 photographs with eval_ok = 0,
+            # uploaded heavily downscaled (fine for training, not for measuring;
+            # lab 3). The per-epoch val_rmse above counts them all, so the two
+            # differ slightly.
+            score = rmse(res.loc[ok, TARGET], res.loc[ok, "pred"])
+            summary[f"val_rmse_eval_ok_tta{views}"] = score
+            print(f"{name}: validation RMSE {score:.4f} on {int(ok.sum())} photographs "
+                  f"(eval_ok, {views} view{'s' if views > 1 else ''})")
+        summary["val_rmse_eval_ok"] = summary[f"val_rmse_eval_ok_tta{tta}"]
+        summary["n_eval_ok"] = int(ok.sum())
     tracking.finish(summary)
     print(f"-> {out / (name + '.pt')}")
 

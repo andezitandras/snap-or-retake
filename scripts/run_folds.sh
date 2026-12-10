@@ -19,7 +19,9 @@ out=${2:?usage: run_folds.sh CONFIG OUT [FOLD ...]}
 shift 2
 folds=${*:-0 1 2 3}
 
-python scripts/sanity.py --config "$config"
+if [ -z "${SKIP_SANITY:-}" ]; then          # SKIP_SANITY=1: the caller ran the checks already
+    python scripts/sanity.py --config "$config"
+fi
 for k in $folds; do
     python -m src.train --fold "$k" --config "$config" --out "$out"
 done

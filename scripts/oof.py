@@ -3,11 +3,14 @@ from pathlib import Path
 import pandas as pd
 import numpy as np
 
-# 01: Takes one folder: models/<name>
+# 01: Takes one folder: models/<name>, and optionally --pattern '<glob>'
+#     (default *_val.csv; *_val_tta1.csv picks the single-view predictions of a
+#     run whose config has predict.tta > 1)
 folder = Path(sys.argv[1])
+pattern = sys.argv[sys.argv.index('--pattern') + 1] if '--pattern' in sys.argv else '*_val.csv'
 
-# 02: Finds its four *_val.csv files
-files = sorted(folder.glob('*_val.csv'))
+# 02: Finds its four files
+files = sorted(folder.glob(pattern))
 if len(files) != 4:
     raise ValueError(f"Error: Found {len(files)} files, expected exactly 4.")
 
