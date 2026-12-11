@@ -1,3 +1,121 @@
+# Snap or Retake: my solution
+
+**The selected submission** (step 11 in [`EXPERIMENTS.md`](EXPERIMENTS.md)) is an ensemble of four
+ImageNet-pretrained ConvNeXt regressors. Each one was trained as four fold models on the
+`group_strict` folds, so 16 checkpoints in all:
+
+| model | weights | input | test-time views | trained on |
+|---|---|---|---|---|
+| ConvNeXt-Tiny (`configs/convnext_tiny.yaml`) | torchvision, ImageNet-1k | 768 px | 2 (as is, mirrored) | RTX 3050 Laptop, bfloat16 |
+| ConvNeXt-Tiny (`configs/convnext_tiny_1024.yaml`) | torchvision, ImageNet-1k | 1024 px | 4 (plus upside down, both) | Kaggle 2× T4, float16 |
+| ConvNeXt V2-Base (`configs/convnextv2_base_768.yaml`) | timm, FCMAE + ImageNet-22k | 768 px | 4 | Kaggle 2× T4, float16 |
+| ConvNeXt V2-Tiny (`configs/convnextv2_tiny_1024.yaml`) | timm, FCMAE + ImageNet-22k | 1024 px | 4 | Kaggle 2× T4, float16 |
+
+The 16 predictions for a photograph are averaged with equal weights:
+- **out-of-fold RMSE:** 0.1098, against the reference's 0.1958;
+- **public RMSE:** 0.12153 (step 8's was 0.12867).
+
+Every step from the reference to this, with each one's numbers, is in `EXPERIMENTS.md`. The rest
+of this README, from [The reference solution](#the-reference-solution) on, is the reference's own
+guide, and still how this repository is set up and run.
+
+**What each prediction is a function of:** the photograph alone, and our own trained weights.
+- Each test photograph is resized, letterboxed and standardised on its own, with the pixel
+  statistics of the training photographs stored in the checkpoint. The networks run in evaluation
+  mode and normalise per image (LayerNorm).
+- The only test-time augmentation is flipped copies of the same photograph.
+- Prediction makes no network access. The checkpoints rebuild every network with
+  `pretrained=False`; this was checked in a container without network and with empty weight caches.
+- No metadata, OCR or other test photographs are used.
+- The pretrained ImageNet weights are downloaded only for training.
+
+## Reproduce the selected submission
+
+1. **Set up** Docker and the data as in [Set it up](#set-it-up) and [The data](#the-data), then resize
+   the photographs once:
+   ```bash
+   docker compose build
+   docker compose run --rm dev python -m src.prepare
+   ```
+2. **Download the checkpoints:** `snap-or-retake-checkpoints.tar`, **2,740,664,320 bytes (2.55 GiB)**,
+   SHA-256 `c70a218c1b358a0f5576aea6bdabae3bcc01088632a9c1a210433ffb2db02680`, from
+   **https://drive.google.com/file/d/1lwGfongFdIgEm9mTOB25i-m77hQaRdLk/view?usp=sharing**.
+   Unpack it in the repository root; it holds the 16 `.pt` files under their `models/...` paths:
+   ```bash
+   sha256sum snap-or-retake-checkpoints.tar        # must print the checksum above
+   tar -xf snap-or-retake-checkpoints.tar          # Windows 10/11 has tar too
+   ```
+3. **Predict and check.** Each checkpoint uses the views of its own config, and the `@2` overrides
+   that for the 768 px ConvNeXt-Tiny (step 7):
+   ```bash
+   docker compose run --rm dev python -m src.predict \
+       models/convnext_tiny/convnext_tiny_768_fold{0,1,2,3}_seed42.pt@2 \
+       models/convnext_tiny_1024/convnext_tiny_1024_fold{0,1,2,3}_seed42.pt \
+       models/convnextv2_base_768/convnextv2_base_768_fold{0,1,2,3}_seed42.pt \
+       models/convnextv2_tiny_1024/convnextv2_tiny_1024_fold{0,1,2,3}_seed42.pt \
+       --batch-size 4 --out submissions/ensemble_e4.csv
+   docker compose run --rm dev python scripts/check_submission.py submissions/ensemble_e4.csv
+   ```
+   On a 4 GB laptop GPU (RTX 3050, bfloat16) this took 2 h 10 min. Another GPU, or float16
+   instead of bfloat16, moves single predictions by up to about 0.003, and by 0.0003 on average.
+
+The individual checkpoints' SHA-256 checksums, for `sha256sum -c` from the repository root:
+
+```
+7c391684cf776db42793bb29b79350df1c3337c07638cb361f2b3ce9ef2cfaa8  models/convnext_tiny/convnext_tiny_768_fold0_seed42.pt
+ad6ead6b72fac7052750ba570233e8324f2fe3315d15911a963e94d4ad1eec83  models/convnext_tiny/convnext_tiny_768_fold1_seed42.pt
+47d4e1b8e14a41770a4d06513cca366603c6a24dd255b3bd25f3e0d74c037521  models/convnext_tiny/convnext_tiny_768_fold2_seed42.pt
+4e0fa005a960ff8879df7681930008ac36003ec019dcae2cb74f6a844075c2f1  models/convnext_tiny/convnext_tiny_768_fold3_seed42.pt
+a2b5383bfd61c1c3e0c2d60de36b4d1b89b7df6c8cf80754b440a2e0dea91621  models/convnext_tiny_1024/convnext_tiny_1024_fold0_seed42.pt
+a6b0f244dbf3a848d0c6cce02b3e2f7bd352cca850e24d2af7450bc37e64b026  models/convnext_tiny_1024/convnext_tiny_1024_fold1_seed42.pt
+846082eff5645bdcd3736fb47ef674fdbf4e0b16c33c54a76de0d6da3d9fcf78  models/convnext_tiny_1024/convnext_tiny_1024_fold2_seed42.pt
+f1deba9d0d3c14426cf81e06f6b3593ab633862dc620a85c806c94eea1c5e7c7  models/convnext_tiny_1024/convnext_tiny_1024_fold3_seed42.pt
+7fe73e34fbd9a744266ae0f2b6533a497c323b6eede6aa856a1f4307ba7d6a8c  models/convnextv2_base_768/convnextv2_base_768_fold0_seed42.pt
+5ff0d2d6be892345b5fb6d432f36dd402a3ca2f53b368c69b981675103c1f6bf  models/convnextv2_base_768/convnextv2_base_768_fold1_seed42.pt
+dbed43a8d5d233c6b7e3a5178254a0a6d9b98e051eb34c6da40ea03a6849f36c  models/convnextv2_base_768/convnextv2_base_768_fold2_seed42.pt
+738e50ba018b6e0281c285e15389222bd9885dd13007f5b4efce3a4f95faf13f  models/convnextv2_base_768/convnextv2_base_768_fold3_seed42.pt
+c3ad32d8727770cab8e9b7665ffa1a59838b7d54a3c4e5b865985cc4675e3f02  models/convnextv2_tiny_1024/convnextv2_tiny_1024_fold0_seed42.pt
+433a0015d9e983ad6c278b0090e14c9e300a6a6ce612e0fa53cedbdf1d88b4e0  models/convnextv2_tiny_1024/convnextv2_tiny_1024_fold1_seed42.pt
+c93313bc16974ab468c576a8ed0926ddb2b0d1aa5205f8ef1031ec69d65c271e  models/convnextv2_tiny_1024/convnextv2_tiny_1024_fold2_seed42.pt
+c21d211893844daa0fabcbbc60d43059108d41dff6d6c29d1dfa7d5e90091562  models/convnextv2_tiny_1024/convnextv2_tiny_1024_fold3_seed42.pt
+```
+
+## Retrain every step
+
+Each command runs inside the container (`docker compose run --rm dev ...`) or in a Kaggle
+notebook, from the repository root. `scripts/run_folds.sh CONFIG OUT` runs the checks
+(`scripts/sanity.py`), the four fold runs and the out-of-fold RMSE. `scripts/kaggle_run.sh CONFIG
+OUT SUBMISSION` does the same on Kaggle's two T4s, with folds 0-1 and 2-3 running in parallel,
+and then writes that model's own submission.
+
+| step | command | where it ran |
+|---|---|---|
+| 0 | `bash scripts/run_folds.sh configs/reference.yaml models/reference` | laptop |
+| 1 | `bash scripts/run_folds.sh configs/lr1e-3.yaml models/lr1e-3` | laptop |
+| 2 | `bash scripts/run_folds.sh configs/resnet18.yaml models/resnet18` | laptop |
+| 3 | `bash scripts/run_folds.sh configs/resnet18_1024.yaml models/resnet18_1024` | laptop |
+| 4 | `bash scripts/run_folds.sh configs/convnext_tiny.yaml models/convnext_tiny` | laptop, 2.3 h |
+| 5, 6 | `bash scripts/kaggle_run.sh configs/convnext_tiny_1024.yaml models/convnext_tiny_1024 submissions/convnext_tiny_1024.csv`: step 5 is `*_val_tta1.csv`, step 6 is `*_val.csv` | Kaggle, 1.4 h |
+| 7 | `python scripts/rescore.py models/convnext_tiny models/convnext_tiny_tta2 --tta 2` then `python scripts/oof.py models/convnext_tiny_tta2` | laptop |
+| 8 | `python scripts/blend.py models/ensemble_768tta2_1024tta4 models/convnext_tiny_tta2 models/convnext_tiny_1024` then `python scripts/oof.py models/ensemble_768tta2_1024tta4` | laptop, seconds |
+| 9 | `bash scripts/kaggle_run.sh configs/convnextv2_tiny_1024.yaml models/convnextv2_tiny_1024 submissions/convnextv2_tiny_1024.csv` | Kaggle, 2.8 h |
+| 10 | `bash scripts/kaggle_run.sh configs/convnextv2_base_768.yaml models/convnextv2_base_768 submissions/convnextv2_base_768.csv` | Kaggle, 3.5 h |
+| 11 | `python scripts/blend.py models/ensemble_e4 models/convnext_tiny_tta2 models/convnext_tiny_1024 models/convnextv2_base_768 models/convnextv2_tiny_1024` then `python scripts/oof.py models/ensemble_e4`; the submission as above | laptop |
+
+**The Kaggle runs** used a private notebook with *GPU T4 x2* and *Internet* on (for `git clone` and
+the pretrained weights). It had the competition and the training dataset as inputs, and
+`GITHUB_TOKEN` and `WANDB_API_KEY` as Secrets. The notebook:
+1. clones this repository;
+2. links `data/raw` to the inputs as in [Without a GPU of your own](#without-a-gpu-of-your-own);
+3. runs `python -m src.prepare`;
+4. runs the `kaggle_run.sh` command(s) above.
+
+`kaggle_run.sh` installs the timm, huggingface_hub and safetensors versions pinned in
+`requirements.txt` if Kaggle's differ.
+
+Every number is seed 42. A rerun on another GPU, or in another precision, moves a fold's RMSE by
+about a thousandth.
+
 # The reference solution
 
 This is the model behind the **Reference solution** line on the leaderboard of
